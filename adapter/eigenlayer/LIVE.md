@@ -52,7 +52,7 @@ XRAY_AVS_FROM_BLOCK=19000000 ./scripts/snapshot.sh
 
 Without `XRAY_AVS_FROM_BLOCK` only the last 250,000 blocks (about 5 weeks) of
 AVSDirectory logs are read, so older registrations are missing. The full range is
-about 850 requests.
+about 850 requests and took 25 minutes on the free endpoint.
 
 `xray check <dataset.json>` fails on a dataset with no backing, no operator → AVS
 edges or a broken invariant. `scripts/snapshot.sh` runs it before replacing
