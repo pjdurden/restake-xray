@@ -14,6 +14,15 @@ func parseAmount(s string) *big.Float {
 	return f
 }
 
+// parseWei parses a base-unit decimal string exactly; invalid -> 0.
+func parseWei(s string) *big.Int {
+	n, ok := new(big.Int).SetString(s, 10)
+	if !ok {
+		return new(big.Int)
+	}
+	return n
+}
+
 // OperatorConcentration is the Herfindahl-Hirschman Index (0..1) of an LRT's
 // restaked amount across operators. 1 = fully concentrated, ~0 = well spread.
 func OperatorConcentration(l LRT) float64 {
@@ -41,10 +50,6 @@ func sortedStrings(in []string) []string {
 	sort.Strings(out)
 	return out
 }
-
-// formatFloat renders a big.Float as a plain decimal string (no exponent),
-// using the minimal number of digits.
-func formatFloat(f *big.Float) string { return f.Text('f', -1) }
 
 // Overlap is the shared exposure between two LRTs.
 type Overlap struct {

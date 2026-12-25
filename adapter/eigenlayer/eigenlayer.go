@@ -3,6 +3,7 @@ package eigenlayer
 
 import (
 	"context"
+	"sort"
 
 	"github.com/pjdurden/restake-xray/graph"
 )
@@ -13,7 +14,10 @@ import (
 type Reader interface {
 	BlockNumber(ctx context.Context) (uint64, error)
 	LRTBacking(ctx context.Context, lrt LRTConfig) (Backing, error)
-	OperatorAVSs(ctx context.Context, operator string) ([]string, error)
+	// BlockTime is the unix timestamp of the block BlockNumber reports.
+	BlockTime(ctx context.Context) (int64, error)
+	// OperatorAVSs returns the AVSs each operator secures, keyed by operator.
+	OperatorAVSs(ctx context.Context, operators []string) (map[string][]string, error)
 }
 
 // LRTConfig identifies an LRT and the addresses needed to read its backing.
@@ -50,7 +54,11 @@ func (a *Adapter) Snapshot(ctx context.Context) (graph.Graph, error) {
 	if err != nil {
 		return graph.Graph{}, err
 	}
-	g := graph.Graph{Protocol: "eigenlayer", Block: block}
+	ts, err := a.r.BlockTime(ctx)
+	if err != nil {
+		return graph.Graph{}, err
+	}
+	g := graph.Graph{Protocol: "eigenlayer", Block: block, Timestamp: ts}
 
 	opSet := map[string]bool{}
 	for _, cfg := range a.lrts {
@@ -67,14 +75,19 @@ func (a *Adapter) Snapshot(ctx context.Context) (graph.Graph, error) {
 		}
 	}
 
-	avsSet := map[string]bool{}
+	ops := make([]string, 0, len(opSet))
 	for op := range opSet {
-		avss, err := a.r.OperatorAVSs(ctx, op)
-		if err != nil {
-			return graph.Graph{}, err
-		}
-		g.Operators = append(g.Operators, graph.Operator{Address: op, AVSs: avss})
-		for _, av := range avss {
+		ops = append(ops, op)
+	}
+	sort.Strings(ops)
+	opAVSs, err := a.r.OperatorAVSs(ctx, ops)
+	if err != nil {
+		return graph.Graph{}, err
+	}
+	avsSet := map[string]bool{}
+	for _, op := range ops {
+		g.Operators = append(g.Operators, graph.Operator{Address: op, AVSs: opAVSs[op]})
+		for _, av := range opAVSs[op] {
 			avsSet[av] = true
 		}
 	}

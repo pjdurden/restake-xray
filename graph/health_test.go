@@ -36,3 +36,10 @@ func TestWarnings(t *testing.T) {
 		}
 	}
 }
+
+func TestWarningsFlagEmptyBacking(t *testing.T) {
+	w := Warnings(Graph{LRTs: []LRT{{Symbol: "ezETH", Restaked: "0"}}})
+	if len(w) != 1 || w[0].Code != "no_restaked_backing" || w[0].Severity != SevInfo {
+		t.Fatalf("got %+v", w)
+	}
+}

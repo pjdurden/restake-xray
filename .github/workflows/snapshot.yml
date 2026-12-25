@@ -3,11 +3,14 @@ name: snapshot
 # Refreshes the published dataset + exposure-graph SVG on a schedule and commits
 # data/ back to the repo — no servers needed for the dataset / Pages dashboard.
 #
-# Prerequisites (Settings → Secrets and variables → Actions):
-#   RPC_URL  — an Ethereum mainnet RPC endpoint (e.g. an Ankr key URL, or a
-#              no-key public one like https://ethereum-rpc.publicnode.com)
-# And configs/lrts.json must have real `extra.stakers` set, otherwise the live
-# scan exits with "no stakers configured" and this job fails (by design).
+# Works without any secret, on free public endpoints. To use your own, set
+# (Settings → Secrets and variables → Actions):
+#   RPC_URL       — Ethereum mainnet RPC for state reads
+#   LOGS_RPC_URL  — RPC for the AVSDirectory log scan; needs full log history and
+#                   at least 9000 blocks per eth_getLogs (defaults to RPC_URL if set)
+#
+# The job fails if the scan errors or comes back without backing or AVS edges.
+# It used to exit 0 when RPC_URL was missing, so it was green while publishing nothing.
 
 on:
   schedule:
@@ -24,6 +27,7 @@ concurrency:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -31,21 +35,18 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - run: go test ./...
+
       - name: Install graphviz (for SVG render)
         run: sudo apt-get update && sudo apt-get install -y graphviz
 
       - name: Generate snapshot
         env:
-          RPC_URL: ${{ secrets.RPC_URL }}
-          # Reach back to AVSDirectory's launch so operator->AVS edges populate.
-          # Slow on free RPCs; use a keyed endpoint (Ankr/Alchemy) in the RPC_URL secret.
+          RPC_URL: ${{ secrets.RPC_URL || 'https://ethereum-rpc.publicnode.com' }}
+          XRAY_LOGS_RPC: ${{ secrets.LOGS_RPC_URL || secrets.RPC_URL || 'https://rpc.mevblocker.io' }}
+          # Reach back past AVSDirectory's launch so every operator->AVS edge is found.
           XRAY_AVS_FROM_BLOCK: "19000000"
-        run: |
-          if [ -z "$RPC_URL" ]; then
-            echo "::warning::RPC_URL secret not set — skipping snapshot."
-            exit 0
-          fi
-          ./scripts/snapshot.sh
+        run: ./scripts/snapshot.sh
 
       - name: Commit refreshed dataset
         run: |

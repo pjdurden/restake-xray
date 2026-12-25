@@ -85,7 +85,7 @@ async function main() {
   ], 'No shared operators or AVSs detected — shared-AVS overlaps surface once the AVS scan runs at full depth.');
 
   // warnings
-  const sev = v => (v === 'crit' || v === 'critical') ? 'crit' : (v === 'warn' ? 'warn' : 'info');
+  const sev = v => v === 'high' ? 'crit' : (v === 'warn' ? 'warn' : 'info');
   fillTable('#warnings', s.warnings, w => [
     `<span class="badge ${sev(w.severity)}">${w.severity}</span>`,
     w.lrt || '—',

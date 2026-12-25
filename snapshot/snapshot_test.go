@@ -60,3 +60,28 @@ func TestJSONStableAndRoundTrips(t *testing.T) {
 		t.Fatal("round-trip mismatch")
 	}
 }
+
+func TestBuildOrdersNestedLists(t *testing.T) {
+	mk := func(flip bool) string {
+		c := []graph.Stake{{Token: "a", Amount: "1"}, {Token: "b", Amount: "1"}}
+		d := []graph.Delegation{{Operator: "x", Amount: "1"}, {Operator: "y", Amount: "1"}}
+		avss := []string{"p", "q"}
+		if flip {
+			c[0], c[1] = c[1], c[0]
+			d[0], d[1] = d[1], d[0]
+			avss[0], avss[1] = avss[1], avss[0]
+		}
+		s := Build(graph.Graph{
+			LRTs:      []graph.LRT{{Symbol: "L", Restaked: "2", Collateral: c, Delegations: d}},
+			Operators: []graph.Operator{{Address: "x", AVSs: avss}, {Address: "y"}},
+		})
+		b, err := s.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if mk(false) != mk(true) {
+		t.Fatal("JSON depends on input order")
+	}
+}

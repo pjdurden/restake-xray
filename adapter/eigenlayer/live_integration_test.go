@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"testing"
+
+	"github.com/pjdurden/restake-xray/graph"
 )
 
 // TestLiveLRT exercises the live reader end-to-end against a real RPC.
@@ -11,8 +13,9 @@ import (
 //
 //	RPC_URL=https://ethereum-rpc.publicnode.com go test ./adapter/eigenlayer/ -run TestLiveLRT -v
 //
-// By default it reads the committed configs/lrts.json (ezETH + Renzo's
-// OperatorDelegator stakers) and asserts a non-zero restaked total.
+// It reads the committed configs/lrts.json, checks rsETH (which has a large,
+// long-standing EigenLayer position) is non-empty, and that every LRT's
+// delegations reconcile with its ETH total.
 func TestLiveLRT(t *testing.T) {
 	rpc := os.Getenv("RPC_URL")
 	if rpc == "" {
@@ -36,13 +39,19 @@ func TestLiveLRT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(g.LRTs) == 0 {
-		t.Fatal("no LRTs in snapshot")
+	seen := false
+	for _, lrt := range g.LRTs {
+		t.Logf("%s restaked=%s operators=%d collateral=%+v", lrt.Symbol, lrt.Restaked, len(lrt.Delegations), lrt.Collateral)
+		if lrt.Symbol == "rsETH" {
+			seen = lrt.Restaked != "0" && len(lrt.Delegations) > 0
+		}
 	}
-	if r := g.LRTs[0].Restaked; r == "" || r == "0" {
-		t.Fatalf("live %s backing empty (restaked=%q)", g.LRTs[0].Symbol, r)
+	if !seen {
+		t.Fatal("rsETH backing missing from live snapshot")
 	}
-	if len(g.LRTs[0].Delegations) == 0 {
-		t.Fatal("no operator delegations resolved")
+	for _, inv := range graph.CheckInvariants(g) {
+		if !inv.OK {
+			t.Errorf("%s %s: %s", inv.LRT, inv.Name, inv.Detail)
+		}
 	}
 }

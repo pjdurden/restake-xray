@@ -16,23 +16,25 @@ type Graph struct {
 type LRT struct {
 	Address     string       `json:"address"`
 	Symbol      string       `json:"symbol"`
-	Restaked    string       `json:"restaked"` // total restaked backing, base-unit decimal string
+	Restaked    string       `json:"restaked"` // total restaked backing in ETH wei, decimal string
 	Collateral  []Stake      `json:"collateral"`
 	Delegations []Delegation `json:"delegations"`
 }
 
 // Stake is a collateral position backing an LRT.
 type Stake struct {
+	Strategy string `json:"strategy,omitempty"` // protocol contract holding the token, if any
 	Token    string `json:"token"`
 	Symbol   string `json:"symbol"`
-	Amount   string `json:"amount"` // base-unit decimal string
+	Amount   string `json:"amount"` // the token's own base units, decimal string
 	Decimals uint8  `json:"decimals"`
+	ETHValue string `json:"eth_value,omitempty"` // Amount converted to ETH wei
 }
 
 // Delegation is restaked backing delegated from an LRT to an operator.
 type Delegation struct {
 	Operator string `json:"operator"`
-	Amount   string `json:"amount"` // base-unit decimal string
+	Amount   string `json:"amount"` // ETH wei, decimal string
 }
 
 // Operator restakes delegated assets and secures AVSs.

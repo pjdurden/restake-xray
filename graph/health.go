@@ -26,7 +26,7 @@ type Warning struct {
 }
 
 // Warnings derives health flags from the graph: single-operator dependency,
-// high operator concentration, and failed invariants.
+// high operator concentration, no restaked backing at all, and failed invariants.
 func Warnings(g Graph) []Warning {
 	var out []Warning
 	for _, l := range g.LRTs {
@@ -35,6 +35,9 @@ func Warnings(g Graph) []Warning {
 			ops[d.Operator] = true
 		}
 		switch {
+		case len(ops) == 0 && parseWei(l.Restaked).Sign() == 0:
+			out = append(out, Warning{SevInfo, l.Symbol, "no_restaked_backing",
+				"nothing is restaked through this protocol at this block"})
 		case len(ops) == 1:
 			out = append(out, Warning{SevHigh, l.Symbol, "single_operator_dependency",
 				"all restaked backing is delegated to a single operator"})

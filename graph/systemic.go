@@ -25,15 +25,15 @@ func SystemicOperators(g Graph) []SystemicOperator {
 		opAVS[op.Address] = op.AVSs
 		opName[op.Address] = op.Name
 	}
-	totals := map[string]*big.Float{}
+	totals := map[string]*big.Int{}
 	lrts := map[string]map[string]bool{}
 	for _, l := range g.LRTs {
 		for _, d := range l.Delegations {
 			if totals[d.Operator] == nil {
-				totals[d.Operator] = big.NewFloat(0)
+				totals[d.Operator] = new(big.Int)
 				lrts[d.Operator] = map[string]bool{}
 			}
-			totals[d.Operator].Add(totals[d.Operator], parseAmount(d.Amount))
+			totals[d.Operator].Add(totals[d.Operator], parseWei(d.Amount))
 			lrts[d.Operator][l.Symbol] = true
 		}
 	}
@@ -42,16 +42,14 @@ func SystemicOperators(g Graph) []SystemicOperator {
 		out = append(out, SystemicOperator{
 			Operator:    op,
 			Name:        opName[op],
-			TotalAmount: formatFloat(total),
+			TotalAmount: total.String(),
 			LRTs:        sortedStrings(keys(lrts[op])),
 			AVSs:        sortedStrings(opAVS[op]),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ai, _ := new(big.Float).SetString(out[i].TotalAmount)
-		aj, _ := new(big.Float).SetString(out[j].TotalAmount)
-		if ai.Cmp(aj) != 0 {
-			return ai.Cmp(aj) > 0 // descending
+		if c := totals[out[i].Operator].Cmp(totals[out[j].Operator]); c != 0 {
+			return c > 0 // descending
 		}
 		return out[i].Operator < out[j].Operator
 	})

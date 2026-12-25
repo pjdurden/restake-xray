@@ -45,3 +45,15 @@ func TestSystemicAVSs(t *testing.T) {
 		t.Fatalf("avsDA should expose 2 LRTs, got %v", got[0].LRTs)
 	}
 }
+
+// Real rsETH delegations from block 25233881. Summing them as big.Float lost the
+// last six digits (380513687032075260000000).
+func TestSystemicOperatorTotalsAreExact(t *testing.T) {
+	g := Graph{LRTs: []LRT{
+		{Symbol: "a", Delegations: []Delegation{{Operator: "op", Amount: "380513687032075288418593"}}},
+		{Symbol: "b", Delegations: []Delegation{{Operator: "op", Amount: "1"}}},
+	}}
+	if got := SystemicOperators(g)[0].TotalAmount; got != "380513687032075288418594" {
+		t.Fatalf("total = %s", got)
+	}
+}

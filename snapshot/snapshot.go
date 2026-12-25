@@ -11,7 +11,11 @@ import (
 )
 
 // SchemaVersion is bumped on any breaking change to the JSON shape.
-const SchemaVersion = 2
+//
+// 3: restaked, delegation and operator totals are ETH wei (they were raw strategy
+// shares summed across tokens); collateral gains strategy and eth_value, and
+// token is now the token itself rather than the strategy.
+const SchemaVersion = 3
 
 // Systemic holds ecosystem-wide single-point-of-failure rankings.
 type Systemic struct {
@@ -39,6 +43,20 @@ func Build(g graph.Graph) Snapshot {
 	sort.Slice(g.LRTs, func(i, j int) bool { return g.LRTs[i].Symbol < g.LRTs[j].Symbol })
 	sort.Slice(g.Operators, func(i, j int) bool { return g.Operators[i].Address < g.Operators[j].Address })
 	sort.Slice(g.AVSs, func(i, j int) bool { return g.AVSs[i].Address < g.AVSs[j].Address })
+
+	for _, l := range g.LRTs {
+		c, d := l.Collateral, l.Delegations
+		sort.Slice(c, func(i, j int) bool {
+			if c[i].Token != c[j].Token {
+				return c[i].Token < c[j].Token
+			}
+			return c[i].Strategy < c[j].Strategy
+		})
+		sort.Slice(d, func(i, j int) bool { return d[i].Operator < d[j].Operator })
+	}
+	for _, o := range g.Operators {
+		sort.Strings(o.AVSs)
+	}
 
 	conc := map[string]float64{}
 	for _, l := range g.LRTs {

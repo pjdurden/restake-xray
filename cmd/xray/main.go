@@ -45,6 +45,8 @@ func main() {
 		cmdGraph(os.Args[2:])
 	case "diff":
 		cmdDiff(os.Args[2:])
+	case "check":
+		cmdCheck(os.Args[2:])
 	case "serve":
 		cmdServe(os.Args[2:])
 	default:
@@ -54,7 +56,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: xray <command> [flags]")
-	fmt.Fprintln(os.Stderr, "commands: scan lrt contagion systemic warnings operator avs report graph diff serve")
+	fmt.Fprintln(os.Stderr, "commands: scan lrt contagion systemic warnings operator avs report graph diff check serve")
 	os.Exit(2)
 }
 
@@ -310,6 +312,18 @@ func cmdDiff(args []string) {
 			fmt.Printf("    %s  %.3f -> %.3f  (%+.3f)\n", c.LRT, c.From, c.To, c.Delta)
 		}
 	}
+}
+
+// cmdCheck exits non-zero if a dataset is empty where it matters.
+func cmdCheck(args []string) {
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: xray check <dataset.json>")
+		os.Exit(2)
+	}
+	s, err := snapshot.Read(args[0])
+	must(err)
+	must(snapshot.Validate(s))
+	fmt.Printf("%s ok: block %d\n", args[0], s.Block)
 }
 
 func cmdServe(args []string) {

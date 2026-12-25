@@ -14,7 +14,7 @@ exposure, and the **contagion matrix** of shared exposure between LRTs.
 ## Install
 
 ```bash
-go install github.com/prajjwalchittori/restake-xray/cmd/xray@latest
+go install github.com/pjdurden/restake-xray/cmd/xray@latest
 ```
 
 ## Use
@@ -31,6 +31,7 @@ xray report               # shareable Markdown report
 xray graph --dot          # exposure graph as Graphviz DOT (pipe to `dot -Tsvg`)
 xray diff old.json new.json   # what changed between two snapshots
 xray scan --out data/latest.json   # write the JSON dataset
+xray check data/latest.json         # fail if a dataset is empty or inconsistent
 xray serve --data data/latest.json # read-only JSON API on :8080
 ```
 
@@ -46,9 +47,9 @@ mode (reading mainnet via an RPC endpoint) is wired through the same
 
 ```go
 import (
-    "github.com/prajjwalchittori/restake-xray/engine"
-    "github.com/prajjwalchittori/restake-xray/adapter"
-    "github.com/prajjwalchittori/restake-xray/labels"
+    "github.com/pjdurden/restake-xray/engine"
+    "github.com/pjdurden/restake-xray/adapter"
+    "github.com/pjdurden/restake-xray/labels"
 )
 
 e := engine.New([]adapter.Protocol{myAdapter}, labels.Noop{})
@@ -81,13 +82,13 @@ fixtures and only the thin live wiring needs an RPC node.
 
 ## Live data
 
-Live reads go through `adapter/eigenlayer`'s `Reader` port. The live
-implementation (go-ethereum bindings + multicall) is tracked in
+Live reads go through `adapter/eigenlayer`'s `Reader` port. Contracts, units and
+endpoints are described in
 [`adapter/eigenlayer/LIVE.md`](adapter/eigenlayer/LIVE.md). Regenerate the
 published dataset with:
 
 ```bash
-RPC_URL=<https-rpc> ./scripts/snapshot.sh
+RPC_URL=<https-rpc> XRAY_AVS_FROM_BLOCK=19000000 ./scripts/snapshot.sh
 ```
 
 Each run writes `data/latest.json` (the dataset), `data/latest.dot`, and — if

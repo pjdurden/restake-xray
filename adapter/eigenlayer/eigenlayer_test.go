@@ -10,6 +10,7 @@ import (
 // fixtureReader replays recorded reads for a pinned block.
 type fixtureReader struct {
 	Block    uint64              `json:"block"`
+	Time     int64               `json:"timestamp"`
 	Backings map[string]Backing  `json:"backings"`      // by LRT address
 	OpAVSs   map[string][]string `json:"operator_avss"` // by operator address
 }
@@ -30,8 +31,13 @@ func (f *fixtureReader) BlockNumber(context.Context) (uint64, error) { return f.
 func (f *fixtureReader) LRTBacking(_ context.Context, c LRTConfig) (Backing, error) {
 	return f.Backings[c.Address], nil
 }
-func (f *fixtureReader) OperatorAVSs(_ context.Context, op string) ([]string, error) {
-	return f.OpAVSs[op], nil
+func (f *fixtureReader) BlockTime(context.Context) (int64, error) { return f.Time, nil }
+func (f *fixtureReader) OperatorAVSs(_ context.Context, ops []string) (map[string][]string, error) {
+	out := map[string][]string{}
+	for _, op := range ops {
+		out[op] = f.OpAVSs[op]
+	}
+	return out, nil
 }
 
 func TestAdapterBuildsGraphFromReader(t *testing.T) {
@@ -41,7 +47,7 @@ func TestAdapterBuildsGraphFromReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.Protocol != "eigenlayer" || g.Block == 0 {
+	if g.Protocol != "eigenlayer" || g.Block == 0 || g.Timestamp == 0 {
 		t.Fatalf("bad header: %+v", g)
 	}
 	var found bool

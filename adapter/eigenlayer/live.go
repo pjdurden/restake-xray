@@ -4,15 +4,18 @@
 // Methodology (all reads pinned to one block for a consistent snapshot):
 //   - An LRT's EigenLayer position is held by one or more "staker" contracts
 //     (configured per LRT in LRTConfig.Extra["stakers"]).
-//   - For each staker: StrategyManager.getDeposits(staker) -> (strategies, shares)
-//     gives the collateral, and DelegationManager.delegatedTo(staker) -> operator
-//     gives who it is delegated to. Summed shares are the restaked backing.
-//   - OperatorAVSs resolves an operator's AVS registrations from AVSDirectory
-//     logs (OperatorAVSRegistrationStatusUpdated), latest-status-wins.
+//   - For each staker: DelegationManager.getDepositedShares lists its strategies
+//     and getWithdrawableShares gives the shares left after any slashing.
+//   - Strategy shares are not a common unit, so each position is converted to its
+//     underlying token (sharesToUnderlyingView) and then to ETH wei (valuation.go)
+//     before anything is summed. delegatedTo(staker) says which operator gets it.
+//   - Operator -> AVS edges are the union of AllocationManager.getRegisteredSets
+//     (operator sets) and legacy AVSDirectory registrations, which can only be
+//     recovered from logs (OperatorAVSRegistrationStatusUpdated, latest wins).
 //
-// Mainnet core addresses are verified against the live deployment before shipping
-// (see LIVE.md). The seam that needs protocol-specific knowledge is the staker
-// set per LRT, which is data (configs/lrts.json), not code.
+// Core addresses and where they come from are listed in LIVE.md. The seam that
+// needs protocol-specific knowledge is the staker set per LRT, which is data
+// (configs/lrts.json), not code.
 package eigenlayer
 
 import (
@@ -20,43 +23,53 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
-
-	"github.com/pjdurden/restake-xray/graph"
 )
 
 // Mainnet core addresses (verified against the current EigenLayer deployment).
 const (
 	addrDelegationManager = "0x39053D51B77DC0d36036Fc1fCc8Cb819df8Ef37A"
 	addrAVSDirectory      = "0x135DDa560e946695d6f155dACaFC6f1F25C1F5AF"
+	addrAllocationManager = "0x948a420b8CC1d6BFd0B6087C2E7c344a2CD0bc39"
 )
 
 // avsRegEventSig is keccak256("OperatorAVSRegistrationStatusUpdated(address,address,uint8)").
 var avsRegEventSig = crypto.Keccak256Hash([]byte("OperatorAVSRegistrationStatusUpdated(address,address,uint8)"))
 
 // EigenLayer's slashing upgrade (ELIP-002) moved staker share accounting onto
-// DelegationManager.getDepositedShares; the legacy StrategyManager.getDeposits
-// now reads empty, so we use getDepositedShares.
+// DelegationManager. getDepositedShares ignores slashing; getWithdrawableShares
+// is what the staker could actually withdraw, so that is the backing we report.
 const abiDelegationManager = `[
   {"name":"delegatedTo","type":"function","stateMutability":"view","inputs":[{"name":"staker","type":"address"}],"outputs":[{"name":"","type":"address"}]},
-  {"name":"getDepositedShares","type":"function","stateMutability":"view","inputs":[{"name":"staker","type":"address"}],"outputs":[{"name":"","type":"address[]"},{"name":"","type":"uint256[]"}]}
+  {"name":"getDepositedShares","type":"function","stateMutability":"view","inputs":[{"name":"staker","type":"address"}],"outputs":[{"name":"","type":"address[]"},{"name":"","type":"uint256[]"}]},
+  {"name":"getWithdrawableShares","type":"function","stateMutability":"view","inputs":[{"name":"staker","type":"address"},{"name":"strategies","type":"address[]"}],"outputs":[{"name":"withdrawableShares","type":"uint256[]"},{"name":"depositShares","type":"uint256[]"}]}
+]`
+
+const abiAllocationManager = `[
+  {"name":"getRegisteredSets","type":"function","stateMutability":"view","inputs":[{"name":"operator","type":"address"}],"outputs":[{"name":"operatorSets","type":"tuple[]","components":[{"name":"avs","type":"address"},{"name":"id","type":"uint32"}]}]}
 ]`
 
 // Live reads EigenLayer state directly from an Ethereum RPC endpoint.
 type Live struct {
-	ec    *ethclient.Client
-	block *big.Int // pinned snapshot block; all reads use it
+	ec        *ethclient.Client
+	logs      *ethclient.Client // AVSDirectory log scan; same as ec unless XRAY_LOGS_RPC is set
+	block     *big.Int          // pinned snapshot block; all reads use it
+	timestamp int64             // pinned block's timestamp
 
 	dm    common.Address
 	dmABI abi.ABI
+	amABI abi.ABI
 
 	// avsFromBlock bounds the AVSDirectory log scan (public RPCs cap getLogs range).
 	avsFromBlock uint64
@@ -69,11 +82,16 @@ func NewLive(ctx context.Context, rpcURL string) (*Live, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dial rpc: %w", err)
 	}
-	head, err := ec.BlockNumber(ctx)
+	hdr, err := ec.HeaderByNumber(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("get head block: %w", err)
 	}
+	head := hdr.Number.Uint64()
 	dmABI, err := abi.JSON(strings.NewReader(abiDelegationManager))
+	if err != nil {
+		return nil, err
+	}
+	amABI, err := abi.JSON(strings.NewReader(abiAllocationManager))
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +106,22 @@ func NewLive(ctx context.Context, rpcURL string) (*Live, error) {
 			from = b
 		}
 	}
+	logs := ec
+	// Free endpoints that serve state reads often refuse old logs, and the other
+	// way round, so the log scan can go to a different one.
+	if u := os.Getenv("XRAY_LOGS_RPC"); u != "" {
+		if logs, err = ethclient.DialContext(ctx, u); err != nil {
+			return nil, fmt.Errorf("dial XRAY_LOGS_RPC: %w", err)
+		}
+	}
 	return &Live{
 		ec:           ec,
+		logs:         logs,
 		block:        new(big.Int).SetUint64(head),
+		timestamp:    int64(hdr.Time),
 		dm:           common.HexToAddress(addrDelegationManager),
 		dmABI:        dmABI,
+		amABI:        amABI,
 		avsFromBlock: from,
 	}, nil
 }
@@ -106,6 +135,8 @@ func (l *Live) callOpts(ctx context.Context) *bind.CallOpts {
 
 func (l *Live) BlockNumber(ctx context.Context) (uint64, error) { return l.block.Uint64(), nil }
 
+func (l *Live) BlockTime(ctx context.Context) (int64, error) { return l.timestamp, nil }
+
 // LRTBacking reads one LRT's backing from its configured staker contract(s).
 func (l *Live) LRTBacking(ctx context.Context, cfg LRTConfig) (Backing, error) {
 	stakers := parseAddrList(cfg.Extra["stakers"])
@@ -114,32 +145,27 @@ func (l *Live) LRTBacking(ctx context.Context, cfg LRTConfig) (Backing, error) {
 	}
 	dm := bind.NewBoundContract(l.dm, l.dmABI, l.ec, l.ec, l.ec)
 
-	total := new(big.Int)
-	collByStrat := map[common.Address]*big.Int{}
-	delByOp := map[common.Address]*big.Int{}
+	v := newValuer(l.ec, l.callOpts(ctx))
+	var positions []position
 
 	for _, staker := range stakers {
-		// strategies + shares for this staker
+		// strategies this staker is in, then what it could withdraw from each
 		var depOut []interface{}
 		if err := dm.Call(l.callOpts(ctx), &depOut, "getDepositedShares", staker); err != nil {
 			return Backing{}, fmt.Errorf("getDepositedShares(%s): %w", staker, err)
 		}
 		strategies, _ := depOut[0].([]common.Address)
-		shares, _ := depOut[1].([]*big.Int)
-
-		stakerTotal := new(big.Int)
-		for i := range strategies {
-			amt := shares[i]
-			if amt == nil {
-				continue
-			}
-			stakerTotal.Add(stakerTotal, amt)
-			if collByStrat[strategies[i]] == nil {
-				collByStrat[strategies[i]] = new(big.Int)
-			}
-			collByStrat[strategies[i]].Add(collByStrat[strategies[i]], amt)
+		if len(strategies) == 0 {
+			continue
 		}
-		total.Add(total, stakerTotal)
+		var wdOut []interface{}
+		if err := dm.Call(l.callOpts(ctx), &wdOut, "getWithdrawableShares", staker, strategies); err != nil {
+			return Backing{}, fmt.Errorf("getWithdrawableShares(%s): %w", staker, err)
+		}
+		shares, _ := wdOut[0].([]*big.Int)
+		if len(shares) != len(strategies) {
+			return Backing{}, fmt.Errorf("getWithdrawableShares(%s): got %d amounts for %d strategies", staker, len(shares), len(strategies))
+		}
 
 		// who this staker delegates to
 		var delOut []interface{}
@@ -147,48 +173,69 @@ func (l *Live) LRTBacking(ctx context.Context, cfg LRTConfig) (Backing, error) {
 			return Backing{}, fmt.Errorf("delegatedTo(%s): %w", staker, err)
 		}
 		op, _ := delOut[0].(common.Address)
-		if op != (common.Address{}) {
-			if delByOp[op] == nil {
-				delByOp[op] = new(big.Int)
+
+		for i, strat := range strategies {
+			if shares[i].Sign() == 0 {
+				continue
 			}
-			delByOp[op].Add(delByOp[op], stakerTotal)
+			p, err := v.position(strat, shares[i])
+			if err != nil {
+				return Backing{}, fmt.Errorf("%s staker %s: %w", cfg.Symbol, staker, err)
+			}
+			p.operator = op
+			positions = append(positions, p)
+		}
+	}
+	return aggregate(positions), nil
+}
+
+// OperatorAVSs resolves which AVSs each operator secures. All operators share
+// one log scan, so the cost does not grow with the operator count.
+func (l *Live) OperatorAVSs(ctx context.Context, operators []string) (map[string][]string, error) {
+	if len(operators) == 0 {
+		return nil, nil
+	}
+	found := map[common.Address]map[common.Address]bool{} // operator -> AVS set
+	topics := make([]common.Hash, 0, len(operators))
+	am := bind.NewBoundContract(common.HexToAddress(addrAllocationManager), l.amABI, l.ec, l.ec, l.ec)
+	for _, o := range operators {
+		op := common.HexToAddress(o)
+		found[op] = map[common.Address]bool{}
+		topics = append(topics, common.BytesToHash(op.Bytes()))
+
+		var out []interface{}
+		if err := am.Call(l.callOpts(ctx), &out, "getRegisteredSets", op); err != nil {
+			return nil, fmt.Errorf("getRegisteredSets(%s): %w", op, err)
+		}
+		type operatorSet struct {
+			Avs common.Address
+			Id  uint32
+		}
+		for _, set := range *abi.ConvertType(out[0], new([]operatorSet)).(*[]operatorSet) {
+			found[op][set.Avs] = true
 		}
 	}
 
-	b := Backing{Restaked: total.String()}
-	for strat, amt := range collByStrat {
-		b.Collateral = append(b.Collateral, stakeCollateral(strat, amt))
-	}
-	for op, amt := range delByOp {
-		b.Delegations = append(b.Delegations, delegation(op, amt))
-	}
-	return b, nil
-}
-
-// OperatorAVSs resolves which AVSs an operator secures by scanning AVSDirectory
-// registration logs in the [avsFromBlock, pinned block] window, latest-status-wins.
-func (l *Live) OperatorAVSs(ctx context.Context, operator string) ([]string, error) {
-	opTopic := common.BytesToHash(common.LeftPadBytes(common.HexToAddress(operator).Bytes(), 32))
-	avsDir := common.HexToAddress(addrAVSDirectory)
-
-	latest := map[common.Address]struct {
-		block  uint64
-		status uint8
-	}{}
-
+	type edge struct{ op, avs common.Address }
+	registered := map[edge]bool{} // logs arrive in chain order, so the last write wins
 	const chunk = 9000
+	lastLog := time.Now()
 	for from := l.avsFromBlock; from <= l.block.Uint64(); from += chunk + 1 {
 		to := from + chunk
 		if to > l.block.Uint64() {
 			to = l.block.Uint64()
 		}
+		if time.Since(lastLog) > 30*time.Second {
+			lastLog = time.Now()
+			fmt.Fprintf(os.Stderr, "avs log scan: block %d of %d\n", from, l.block)
+		}
 		q := ethereum.FilterQuery{
 			FromBlock: new(big.Int).SetUint64(from),
 			ToBlock:   new(big.Int).SetUint64(to),
-			Addresses: []common.Address{avsDir},
-			Topics:    [][]common.Hash{{avsRegEventSig}, {opTopic}},
+			Addresses: []common.Address{common.HexToAddress(addrAVSDirectory)},
+			Topics:    [][]common.Hash{{avsRegEventSig}, topics},
 		}
-		logs, err := l.ec.FilterLogs(ctx, q)
+		logs, err := l.filterLogs(ctx, q)
 		if err != nil {
 			return nil, fmt.Errorf("avs log scan [%d,%d]: %w", from, to, err)
 		}
@@ -196,24 +243,42 @@ func (l *Live) OperatorAVSs(ctx context.Context, operator string) ([]string, err
 			if len(lg.Topics) < 3 || len(lg.Data) == 0 {
 				continue
 			}
-			avs := common.BytesToAddress(lg.Topics[2].Bytes())
-			status := lg.Data[len(lg.Data)-1] // uint8 in the last byte of the 32-byte word
-			if cur, ok := latest[avs]; !ok || lg.BlockNumber >= cur.block {
-				latest[avs] = struct {
-					block  uint64
-					status uint8
-				}{lg.BlockNumber, status}
-			}
+			e := edge{common.BytesToAddress(lg.Topics[1].Bytes()), common.BytesToAddress(lg.Topics[2].Bytes())}
+			registered[e] = lg.Data[len(lg.Data)-1] == 1 // uint8 status, 1 = REGISTERED
+		}
+	}
+	for e, ok := range registered {
+		if ok && found[e.op] != nil {
+			found[e.op][e.avs] = true
 		}
 	}
 
-	var out []string
-	for avs, st := range latest {
-		if st.status == 1 { // REGISTERED
-			out = append(out, strings.ToLower(avs.Hex()))
+	res := make(map[string][]string, len(operators))
+	for _, o := range operators {
+		for avs := range found[common.HexToAddress(o)] {
+			res[o] = append(res[o], strings.ToLower(avs.Hex()))
+		}
+		sort.Strings(res[o])
+	}
+	return res, nil
+}
+
+// filterLogs retries: a full-history scan is hundreds of requests, and one
+// gateway timeout or a hung connection should not throw the whole snapshot away.
+func (l *Live) filterLogs(ctx context.Context, q ethereum.FilterQuery) (logs []types.Log, err error) {
+	for try := 1; ; try++ {
+		tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		logs, err = l.logs.FilterLogs(tctx, q)
+		cancel()
+		if err == nil || try == 8 {
+			return logs, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(try) * time.Second):
 		}
 	}
-	return out, nil
 }
 
 func parseAddrList(s string) []common.Address {
@@ -226,14 +291,4 @@ func parseAddrList(s string) []common.Address {
 		out = append(out, common.HexToAddress(p))
 	}
 	return out
-}
-
-func stakeCollateral(strategy common.Address, amount *big.Int) graph.Stake {
-	// Symbol/decimals are filled by the labels layer; we record the raw on-chain
-	// strategy address and share amount.
-	return graph.Stake{Token: strings.ToLower(strategy.Hex()), Amount: amount.String()}
-}
-
-func delegation(operator common.Address, amount *big.Int) graph.Delegation {
-	return graph.Delegation{Operator: strings.ToLower(operator.Hex()), Amount: amount.String()}
 }
